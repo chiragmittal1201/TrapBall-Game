@@ -1,0 +1,371 @@
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+#wrap{display:flex;flex-direction:column;align-items:center;padding:12px 8px;gap:10px;font-family:var(--font-sans)}
+#hud{display:flex;gap:10px;width:100%;max-width:520px;justify-content:space-between}
+.hb{background:var(--color-background-secondary);border-radius:var(--border-radius-md);padding:5px 12px;font-size:12px;color:var(--color-text-secondary);text-align:center}
+.hb span{font-size:17px;font-weight:500;color:var(--color-text-primary);display:block}
+#levelbar{width:100%;max-width:520px;display:flex;gap:3px}
+.lb{flex:1;height:5px;border-radius:3px;background:var(--color-background-secondary)}
+.lb.done{background:#1D9E75}.lb.cur{background:#378ADD}
+#dirbar{display:flex;gap:8px;width:100%;max-width:520px}
+.db{flex:1;padding:8px;font-size:13px;font-weight:500;border-radius:var(--border-radius-md);border:2px solid var(--color-border-secondary);background:var(--color-background-primary);color:var(--color-text-secondary);cursor:pointer}
+.db.sel{border-color:#378ADD;background:#E6F1FB;color:#0C447C}
+#canvasWrap{position:relative;display:inline-block}
+#canvas{border:2px solid var(--color-border-primary);border-radius:var(--border-radius-md);cursor:crosshair;touch-action:none;display:block}
+#msg{min-height:28px;font-size:13px;color:var(--color-text-secondary);text-align:center}
+#overlay{display:none;position:absolute;top:0;left:0;width:100%;height:100%;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);border-radius:10px}
+#obox{background:var(--color-background-primary);border-radius:var(--border-radius-lg);padding:28px 36px;text-align:center;min-width:220px}
+#otitle{font-size:22px;font-weight:500;color:var(--color-text-primary);margin-bottom:6px}
+#odesc{font-size:14px;color:var(--color-text-secondary);margin-bottom:20px}
+#obtn{padding:10px 32px;font-size:14px;border:0.5px solid var(--color-border-secondary);border-radius:var(--border-radius-md);background:var(--color-background-secondary);color:var(--color-text-primary);cursor:pointer}
+#obtn:hover{background:var(--color-background-tertiary)}
+</style>
+<h2 class="sr-only">TrapBall — fill the arena by drawing walls without getting hit</h2>
+<div id="wrap">
+  <div id="hud">
+    <div class="hb">Level<span id="hlvl">1</span></div>
+    <div class="hb">Filled<span id="hfill">0%</span></div>
+    <div class="hb">Target<span id="htgt">50%</span></div>
+    <div class="hb">Attempts<span id="hattempts">0</span></div>
+  </div>
+  <div id="levelbar"></div>
+  <div id="dirbar">
+    <button class="db sel" id="btnH" onclick="setDir('h')">— Horizontal</button>
+    <button class="db" id="btnV" onclick="setDir('v')">| Vertical</button>
+  </div>
+  <div id="canvasWrap">
+    <canvas id="canvas" width="520" height="380"></canvas>
+    <div id="overlay">
+      <div id="obox">
+        <div id="otitle">Level Complete!</div>
+        <div id="odesc">You filled 52%</div>
+        <button id="obtn" onclick="overlayAction()">Next Level</button>
+      </div>
+    </div>
+  </div>
+  <div id="msg">Choose direction then hold to draw!</div>
+</div>
+<script>
+const canvas=document.getElementById('canvas');
+const ctx=canvas.getContext('2d');
+const W=canvas.width,H=canvas.height;
+const overlay=document.getElementById('overlay');
+const BALL_R=10;
+
+const LEVELS=[
+  {target:50,speed:1.4},{target:55,speed:1.7},{target:60,speed:2.0},
+  {target:65,speed:2.3},{target:70,speed:2.6},{target:75,speed:2.9},
+  {target:80,speed:3.3},{target:85,speed:3.7},{target:88,speed:4.2},{target:90,speed:5.0}
+];
+
+let currentLevel=parseInt(sessionStorage.getItem('tbLevel')||'0');
+let attempts=0,state='playing',drawing=false;
+let drawX=0,drawY=0,chosenDir='h';
+let lineA=0,lineB=0;
+const LINE_SPEED=7;
+let balls=[],lastLine=null,overlayNext=null;
+
+// The play area is defined as a rectangle that shrinks as walls are added
+// We track it as a single live rect
+let playRect={x1:0,y1:0,x2:W,y2:H};
+
+function lc(){return LEVELS[Math.min(currentLevel,9)];}
+
+function setDir(d){
+  chosenDir=d;
+  document.getElementById('btnH').classList.toggle('sel',d==='h');
+  document.getElementById('btnV').classList.toggle('sel',d==='v');
+}
+
+function setMsg(t){document.getElementById('msg').textContent=t;}
+
+function updateHUD(){
+  document.getElementById('hlvl').textContent=currentLevel+1;
+  let totalArea=W*H;
+  let playArea=(playRect.x2-playRect.x1)*(playRect.y2-playRect.y1);
+  let filledPct=Math.round((1-playArea/totalArea)*100);
+  document.getElementById('hfill').textContent=filledPct+'%';
+  document.getElementById('htgt').textContent=lc().target+'%';
+  document.getElementById('hattempts').textContent=attempts;
+  const bar=document.getElementById('levelbar');bar.innerHTML='';
+  for(let i=0;i<10;i++){
+    const d=document.createElement('div');
+    d.className='lb '+(i<currentLevel?'done':i===currentLevel?'cur':'');
+    bar.appendChild(d);
+  }
+  return filledPct;
+}
+
+function getFilledPct(){
+  let totalArea=W*H;
+  let playArea=(playRect.x2-playRect.x1)*(playRect.y2-playRect.y1);
+  return Math.round((1-playArea/totalArea)*100);
+}
+
+function showOverlay(title,desc,btnText,fn){
+  document.getElementById('otitle').textContent=title;
+  document.getElementById('odesc').textContent=desc;
+  document.getElementById('obtn').textContent=btnText;
+  overlayNext=fn;
+  overlay.style.display='flex';
+}
+function overlayAction(){overlay.style.display='none';if(overlayNext)overlayNext();}
+
+function initLevel(){
+  state='playing';drawing=false;
+  playRect={x1:0,y1:0,x2:W,y2:H};
+  lastLine=null;attempts=0;
+  spawnBalls();updateHUD();
+  setMsg('Choose direction then hold to draw!');
+  overlay.style.display='none';
+}
+
+function spawnBalls(){
+  const sp=lc().speed;balls=[];
+  for(let i=0;i<2;i++){
+    let angle=Math.random()*Math.PI*2;
+    let mx=(playRect.x1+playRect.x2)/2,my=(playRect.y1+playRect.y2)/2;
+    let rx=(playRect.x2-playRect.x1)*0.3,ry=(playRect.y2-playRect.y1)*0.3;
+    balls.push({
+      x:mx+(Math.random()-0.5)*rx,
+      y:my+(Math.random()-0.5)*ry,
+      vx:Math.cos(angle)*sp,vy:Math.sin(angle)*sp,r:BALL_R
+    });
+  }
+}
+
+function moveBalls(){
+  for(let b of balls){
+    b.x+=b.vx;b.y+=b.vy;
+    if(b.x-b.r<playRect.x1){b.x=playRect.x1+b.r;b.vx=Math.abs(b.vx);}
+    if(b.x+b.r>playRect.x2){b.x=playRect.x2-b.r;b.vx=-Math.abs(b.vx);}
+    if(b.y-b.r<playRect.y1){b.y=playRect.y1+b.r;b.vy=Math.abs(b.vy);}
+    if(b.y+b.r>playRect.y2){b.y=playRect.y2-b.r;b.vy=-Math.abs(b.vy);}
+  }
+}
+
+function checkHit(){
+  if(!drawing)return false;
+  for(let b of balls){
+    if(chosenDir==='h'){
+      if(Math.abs(b.y-drawY)<=b.r+3&&b.x>=lineA-b.r&&b.x<=lineB+b.r)return true;
+    } else {
+      if(Math.abs(b.x-drawX)<=b.r+3&&b.y>=lineA-b.r&&b.y<=lineB+b.r)return true;
+    }
+  }
+  return false;
+}
+
+function startDraw(px,py){
+  if(state!=='playing'||drawing)return;
+  // clamp to play area
+  px=Math.max(playRect.x1,Math.min(playRect.x2,px));
+  py=Math.max(playRect.y1,Math.min(playRect.y2,py));
+  drawing=true;drawX=px;drawY=py;
+  lineA=chosenDir==='h'?px:py;
+  lineB=lineA;
+}
+
+function growLine(){
+  if(!drawing)return;
+  if(chosenDir==='h'){
+    lineA=Math.max(playRect.x1,lineA-LINE_SPEED);
+    lineB=Math.min(playRect.x2,lineB+LINE_SPEED);
+    if(lineA<=playRect.x1&&lineB>=playRect.x2)lockLine();
+  } else {
+    lineA=Math.max(playRect.y1,lineA-LINE_SPEED);
+    lineB=Math.min(playRect.y2,lineB+LINE_SPEED);
+    if(lineA<=playRect.y1&&lineB>=playRect.y2)lockLine();
+  }
+}
+
+function lockLine(){
+  drawing=false;
+  // Figure out which side of the line the balls are on
+  // Then shrink playRect to the side WITH the balls
+  let newRect=null;
+  if(chosenDir==='h'){
+    // line is horizontal at drawY
+    // balls above (y < drawY) or below (y > drawY)?
+    let ballsAbove=balls.some(b=>b.y<drawY);
+    let ballsBelow=balls.some(b=>b.y>drawY);
+    if(ballsAbove&&!ballsBelow){
+      // all balls above — keep top, fill bottom
+      newRect={x1:playRect.x1,y1:playRect.y1,x2:playRect.x2,y2:drawY};
+    } else if(ballsBelow&&!ballsAbove){
+      // all balls below — keep bottom, fill top
+      newRect={x1:playRect.x1,y1:drawY,x2:playRect.x2,y2:playRect.y2};
+    } else {
+      // balls on both sides — line is between them, pick bigger empty side
+      // just keep full area, only record the line visually
+      newRect=null;
+    }
+  } else {
+    let ballsLeft=balls.some(b=>b.x<drawX);
+    let ballsRight=balls.some(b=>b.x>drawX);
+    if(ballsLeft&&!ballsRight){
+      newRect={x1:playRect.x1,y1:playRect.y1,x2:drawX,y2:playRect.y2};
+    } else if(ballsRight&&!ballsLeft){
+      newRect={x1:drawX,y1:playRect.y1,x2:playRect.x2,y2:playRect.y2};
+    } else {
+      newRect=null;
+    }
+  }
+
+  lastLine={dir:chosenDir,x:drawX,y:drawY,rect:{...playRect}};
+
+  if(newRect){
+    // push balls that might be outside new rect back in
+    for(let b of balls){
+      b.x=Math.max(newRect.x1+b.r,Math.min(newRect.x2-b.r,b.x));
+      b.y=Math.max(newRect.y1+b.r,Math.min(newRect.y2-b.r,b.y));
+    }
+    playRect=newRect;
+  }
+
+  let pct=getFilledPct();
+  updateHUD();
+  if(pct>=lc().target){
+    state='won';
+    setTimeout(()=>{
+      if(currentLevel<9){
+        showOverlay(
+          'Level '+(currentLevel+1)+' Clear!',
+          'Filled '+pct+'% — target was '+lc().target+'%',
+          'Next Level →',
+          ()=>{currentLevel++;sessionStorage.setItem('tbLevel',currentLevel);initLevel();}
+        );
+      } else {
+        showOverlay('You beat TrapBall!','All 10 levels conquered!','Play Again',()=>{currentLevel=0;sessionStorage.setItem('tbLevel',0);initLevel();});
+      }
+    },400);
+  }
+}
+
+function fail(){
+  if(state!=='playing')return;
+  state='fail';drawing=false;attempts++;
+  setMsg('Ball hit your line! Restarting...');
+  updateHUD();
+  setTimeout(()=>{
+    playRect={x1:0,y1:0,x2:W,y2:H};
+    lastLine=null;
+    spawnBalls();state='playing';
+    updateHUD();setMsg('Choose direction then hold to draw!');
+  },900);
+}
+
+canvas.addEventListener('mousedown',e=>{
+  if(state!=='playing'||drawing)return;
+  let r=canvas.getBoundingClientRect();
+  startDraw(e.clientX-r.left,e.clientY-r.top);
+});
+canvas.addEventListener('mouseup',()=>{if(drawing)fail();});
+canvas.addEventListener('mouseleave',()=>{if(drawing)fail();});
+canvas.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  if(state!=='playing'||drawing)return;
+  let r=canvas.getBoundingClientRect(),t=e.touches[0];
+  startDraw(t.clientX-r.left,t.clientY-r.top);
+},{passive:false});
+canvas.addEventListener('touchend',e=>{e.preventDefault();if(drawing)fail();},{passive:false});
+
+let patCanvas=null;
+function getPattern(){
+  if(patCanvas)return ctx.createPattern(patCanvas,'repeat');
+  patCanvas=document.createElement('canvas');patCanvas.width=16;patCanvas.height=16;
+  let p=patCanvas.getContext('2d');
+  p.fillStyle='#B5D4F4';p.fillRect(0,0,16,16);
+  p.strokeStyle='#85B7EB';p.lineWidth=1;
+  p.beginPath();p.moveTo(0,8);p.lineTo(8,0);p.moveTo(8,16);p.lineTo(16,8);p.stroke();
+  return ctx.createPattern(patCanvas,'repeat');
+}
+
+function drawScene(){
+  let cs=getComputedStyle(document.documentElement);
+  let bg=cs.getPropertyValue('--color-background-primary').trim()||'#fff';
+  let txt2=cs.getPropertyValue('--color-text-secondary').trim()||'#888';
+
+  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+
+  // Draw filled area (everything outside playRect) using pattern
+  ctx.fillStyle=getPattern();
+  // top strip
+  if(playRect.y1>0) ctx.fillRect(0,0,W,playRect.y1);
+  // bottom strip
+  if(playRect.y2<H) ctx.fillRect(0,playRect.y2,W,H-playRect.y2);
+  // left strip
+  if(playRect.x1>0) ctx.fillRect(0,playRect.y1,playRect.x1,playRect.y2-playRect.y1);
+  // right strip
+  if(playRect.x2<W) ctx.fillRect(playRect.x2,playRect.y1,W-playRect.x2,playRect.y2-playRect.y1);
+
+  // border around filled area
+  ctx.strokeStyle='#185FA5';ctx.lineWidth=1.5;
+  if(playRect.y1>0){ctx.beginPath();ctx.moveTo(0,playRect.y1);ctx.lineTo(W,playRect.y1);ctx.stroke();}
+  if(playRect.y2<H){ctx.beginPath();ctx.moveTo(0,playRect.y2);ctx.lineTo(W,playRect.y2);ctx.stroke();}
+  if(playRect.x1>0){ctx.beginPath();ctx.moveTo(playRect.x1,0);ctx.lineTo(playRect.x1,H);ctx.stroke();}
+  if(playRect.x2<W){ctx.beginPath();ctx.moveTo(playRect.x2,0);ctx.lineTo(playRect.x2,H);ctx.stroke();}
+
+  // last line ghost (the most recent wall inside play area)
+  if(lastLine){
+    ctx.save();ctx.strokeStyle='#185FA5';ctx.lineWidth=2;ctx.globalAlpha=0.5;
+    ctx.setLineDash([5,4]);
+    ctx.beginPath();
+    if(lastLine.dir==='h'){ctx.moveTo(playRect.x1,lastLine.y);ctx.lineTo(playRect.x2,lastLine.y);}
+    else{ctx.moveTo(lastLine.x,playRect.y1);ctx.lineTo(lastLine.x,playRect.y2);}
+    ctx.stroke();ctx.setLineDash([]);ctx.restore();
+  }
+
+  // play area outline
+  ctx.strokeStyle='#378ADD';ctx.lineWidth=2;
+  ctx.strokeRect(playRect.x1,playRect.y1,playRect.x2-playRect.x1,playRect.y2-playRect.y1);
+
+  // active drawing line
+  if(drawing){
+    ctx.save();
+    ctx.strokeStyle=state==='fail'?'#E24B4A':'#D85A30';
+    ctx.lineWidth=3;ctx.setLineDash([7,4]);
+    ctx.beginPath();
+    if(chosenDir==='h'){ctx.moveTo(lineA,drawY);ctx.lineTo(lineB,drawY);}
+    else{ctx.moveTo(drawX,lineA);ctx.lineTo(drawX,lineB);}
+    ctx.stroke();ctx.setLineDash([]);
+    let cx=chosenDir==='h'?(lineA+lineB)/2:drawX;
+    let cy=chosenDir==='h'?drawY:(lineA+lineB)/2;
+    ctx.beginPath();ctx.arc(cx,cy,5,0,Math.PI*2);
+    ctx.fillStyle='#D85A30';ctx.fill();
+    ctx.restore();
+  }
+
+  // balls
+  for(let b of balls){
+    ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,Math.PI*2);
+    ctx.fillStyle=state==='fail'?'#E24B4A':'#378ADD';ctx.fill();
+    ctx.strokeStyle=state==='fail'?'#A32D2D':'#0C447C';ctx.lineWidth=2;ctx.stroke();
+    ctx.beginPath();ctx.arc(b.x-3,b.y-3,3,0,Math.PI*2);
+    ctx.fillStyle='rgba(255,255,255,0.45)';ctx.fill();
+  }
+
+  // progress bar
+  let pct=getFilledPct(),tgt=lc().target;
+  let bw=W-16;
+  ctx.fillStyle='rgba(180,178,169,0.3)';ctx.fillRect(8,H-8,bw,5);
+  ctx.fillStyle=pct>=tgt?'#1D9E75':'#378ADD';
+  ctx.fillRect(8,H-8,Math.min(bw,bw*pct/tgt),5);
+  ctx.fillStyle=txt2;ctx.font='11px var(--font-sans)';
+  ctx.fillText(pct+'% / '+tgt+'%',8,H-13);
+}
+
+function loop(){
+  if(state==='playing'){
+    if(drawing){growLine();if(checkHit())fail();}
+    else moveBalls();
+  } else if(state==='fail'){
+    moveBalls();
+  }
+  drawScene();
+  requestAnimationFrame(loop);
+}
+
+initLevel();loop();
+</script>
