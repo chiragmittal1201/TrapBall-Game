@@ -34,7 +34,7 @@ Future plans include:
 Open the following file in a browser:
 
 ```text id="22gk9f"
-trapball_game_v3.html
+index.html
 ```
 
 ---
